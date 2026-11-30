@@ -62,11 +62,11 @@ vbmc-rs -c examples/config-mockup.toml
 |---|---|---|---|---|
 | Protocol | Redfish | IPMI only | Redfish | Redfish |
 | Language | Rust | Python | Python | Go |
-| Backends | Cloud-Hypervisor, QEMU, libvirt, KubeVirt | libvirt | libvirt, OpenStack | KubeVirt only |
-| Conformance | DMTF-validated, OData-compliant | N/A (IPMI) | Partial | Partial (no `$metadata`) |
-| Mockup mode | Yes — stateful, serves DMTF mockup dirs | No | No | No |
-| Auth | Session-based, RBAC, account lockout | No | Basic | Basic (bcrypt) |
-| TLS | TLS + mTLS (rustls) | No | Optional | Delegated to OpenShift route |
+| Backends | Cloud-Hypervisor, QEMU, libvirt, KubeVirt | libvirt | libvirt, OpenStack, Ironic, fake | KubeVirt only |
+| Conformance | DMTF-validated, OData-compliant | N/A (IPMI) | Partial (no `$metadata`, no ETags) | Partial (no `$metadata`) |
+| Mockup mode | Yes — stateful, serves DMTF mockup dirs | No | Yes — read-only static responder | No |
+| Auth | Session-based, RBAC, account lockout | No | Optional Basic (bcrypt) | Basic (bcrypt) |
+| TLS | TLS + mTLS (rustls) | No | Optional (server-side) | Delegated to OpenShift route |
 | Events | SSE, webhooks, audit log | No | No | No |
 | Attestation | Keylime, Trustee, swtpm | No | No | No |
 | Kubernetes | Sidecar + aggregator + webhook + Helm | No | No | Helm + operator |

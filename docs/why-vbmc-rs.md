@@ -2,19 +2,29 @@
 
 Several tools exist for simulating BMCs in virtual environments. This document explains why vbmc-rs exists alongside them and when to use each.
 
+All statements about other tools are verifiable facts, checked against their upstream source code and documentation (November 2026). Where a tool's own documentation states its scope, that statement is quoted directly.
+
 ## The landscape
 
 ### VirtualBMC
 
-[VirtualBMC](https://opendev.org/openstack/virtualbmc) is a Python tool from the OpenStack community that presents an IPMI interface backed by libvirt. It is actively maintained (v3.3.0, February 2026) and widely used in OpenStack CI.
+[VirtualBMC](https://opendev.org/openstack/virtualbmc) is a Python tool from the OpenStack community that presents an IPMI interface backed by libvirt. Its README states: "This software is intended for CI and development use only."
 
-VirtualBMC is IPMI-only. It does not speak Redfish. As the industry moves from IPMI to Redfish for server management, tools that only support IPMI cannot be used to test Redfish-based provisioning workflows.
+VirtualBMC is IPMI-only. It does not speak Redfish, so it cannot be used to test Redfish-based provisioning workflows.
 
 ### sushy-tools
 
-[sushy-tools](https://opendev.org/openstack/sushy-tools) is the Redfish counterpart to VirtualBMC, also from the OpenStack community. It provides a Redfish frontend backed by libvirt or OpenStack.
+[sushy-tools](https://opendev.org/openstack/sushy-tools) is the Redfish counterpart to VirtualBMC, also from the OpenStack community. It ships two simulators: a static Redfish responder (read-only, serves static JSON) and the dynamic `sushy-emulator` virtual BMC. Facts verified against the `master` branch source (November 2026):
 
-sushy-tools covers a subset of Redfish resources and does not implement full OData compliance ($metadata, ETags, proper Link headers). It has a single backend (libvirt or OpenStack), no authentication, no TLS/mTLS, no event system, and no Kubernetes integration. The Metal3 community has noted recurring stability issues with sushy-tools in CI environments.
+- **Backends.** Four Systems drivers: libvirt, OpenStack (Nova), Ironic, and a fake driver for scale-testing Ironic without VMs. Chassis, Managers, Storage, Drives, Volumes, VirtualMedia, and IndicatorLED use static configuration.
+- **Feature sets.** Configurable via `SUSHY_EMULATOR_FEATURE_SET`: `minimum` (Systems with boot settings only), `vmedia` (plus Managers, VirtualMedia, EthernetInterfaces), `full` (adds Chassis, Thermal, Processors, BIOS, SecureBoot, Storage, Volumes, Registries). AccountService, CertificateService, and UpdateService controllers exist; TaskService is a static stub.
+- **Authentication.** Optional HTTP Basic backed by an htpasswd-style file with bcrypt entries (`SUSHY_EMULATOR_AUTH_FILE`). There is no SessionService and no token-based authentication.
+- **TLS.** Optional server-side TLS (`--ssl-certificate`/`--ssl-key`). No client-certificate (mTLS) authentication.
+- **OData.** Responses include `@odata.context` URIs, but there is no `$metadata` document endpoint and no ETag support.
+- **Events.** No EventService.
+- **State.** Some state persists when `SUSHY_EMULATOR_STATE_DIR` is configured (OpenStack driver: boot mode, virtual media); other resources are held in memory or static config.
+- **Deployment.** No Kubernetes integration; runs as a Python process (Flask/Werkzeug development server).
+- **Upstream scope.** The README states: "It is not designed for use outside of development and testing environments. Please do not run sushy-tools in a production environment of any kind."
 
 ### kubevirt/redfish-controller
 
@@ -49,6 +59,7 @@ vbmc-rs is designed for environments where Redfish fidelity matters:
 | Scenario | Recommended tool |
 |----------|-----------------|
 | Testing IPMI-based workflows against libvirt VMs | VirtualBMC |
+| Ironic/Sushy library development and testing | sushy-tools (its stated purpose) or vbmc-rs |
 | Testing Redfish provisioning (Ironic, MAAS, Tinkerbell) | vbmc-rs |
 | Redfish client library development and CI | vbmc-rs (mockup mode) |
 | KubeVirt VM management via Redfish | vbmc-rs (kubevirt backend) or kubevirt/redfish-controller |
