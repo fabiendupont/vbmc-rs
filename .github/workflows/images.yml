@@ -23,6 +23,10 @@ jobs:
             containerfile: Containerfile
             image_suffix: ""
             target: ""
+          - variant: dsx-air-adapter
+            containerfile: Containerfile.dsx-air
+            image_suffix: "-dsx-air-adapter"
+            target: ""
           - variant: libvirt
             containerfile: Containerfile.libvirt
             image_suffix: "-libvirt"

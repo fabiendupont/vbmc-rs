@@ -90,6 +90,23 @@ The mockup backend supports these mutations on the in-memory JSON:
 
 Any resource served from the mockup supports GET. Resources not in the mockup directory return 404.
 
+## Tarball loading
+
+`vbmc-rs simulate --mockup <FILE>` loads a `.tar.gz` holding the same
+`index.json` tree — no extraction step. Archives produced by
+`redfish-mockup-creator` (and therefore the libredfish mockup collection and
+bmc-mock fixture dumps) load as-is:
+
+```sh
+vbmc-rs simulate --mockup mockups/dell.tar.gz --port 8000
+```
+
+A single uniform top-level wrapper directory (as GitHub-style archive
+downloads carry) is stripped automatically; a `twin.toml` sidecar inside the
+archive is honored exactly like one in a directory. The tarball path and the
+`--dir` path share one loader tail, so task-id flooring, twin bindings, and
+scenario baking behave identically.
+
 ## Use with libredfish
 
 vbmc-rs in mockup mode can replace the Python `redfishMockupServer.py` used by Redfish client libraries:

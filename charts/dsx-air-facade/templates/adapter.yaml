@@ -1,0 +1,118 @@
+{{/* One adapter per [[node]]: polls the Air API for the mirrored node's state
+      and feeds it to that node's vbmc-rs ingest; receives the control intents
+      vbmc-rs relays and translates them into Air API calls. */}}
+{{- range .Values.nodes }}
+{{- $fullname := include "dsx-air-facade.fullname" $ }}
+{{- $namespace := $.Values.namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-adapter-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+data:
+  adapter.toml: |-
+    [air]
+    api_url = "{{ $.Values.adapter.airApiUrl }}"
+
+    [ingest]
+    url = "http://{{ $fullname }}-bmc-{{ .systemId }}.{{ $namespace }}.svc:{{ $.Values.bmc.port }}/twin/v1/state"
+
+    [webhook]
+    bind_address = "0.0.0.0"
+    port = {{ $.Values.adapter.port }}
+
+    poll_interval_seconds = {{ $.Values.adapter.pollIntervalSeconds }}
+
+    [[node]]
+    system_id = "{{ .systemId }}"
+    simulation = "{{ .simulation }}"
+    node = "{{ .node }}"
+    {{- with .media }}
+
+    [node.media]
+    {{- range $image, $airId := . }}
+    "{{ $image }}" = "{{ $airId }}"
+    {{- end }}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-adapter-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dsx-air-facade
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      facade.vbmc-rs.org/component: adapter-{{ .systemId }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dsx-air-facade
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        facade.vbmc-rs.org/component: adapter-{{ .systemId }}
+    spec:
+      containers:
+        - name: adapter
+          image: {{ include "dsx-air-facade.adapterImage" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - name: webhook
+              containerPort: {{ $.Values.adapter.port }}
+          readinessProbe:
+            tcpSocket:
+              port: webhook
+          livenessProbe:
+            tcpSocket:
+              port: webhook
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          env:
+            - name: AIR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.adapter.apiKeySecret.name }}
+                  key: {{ $.Values.adapter.apiKeySecret.key }}
+          resources:
+            {{- toYaml $.Values.adapter.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vbmc-rs-dsx-air-adapter/adapter.toml
+              subPath: adapter.toml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-adapter-{{ .systemId }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-adapter-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: dsx-air-facade
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    facade.vbmc-rs.org/component: adapter-{{ .systemId }}
+  ports:
+    - name: webhook
+      port: {{ $.Values.adapter.port }}
+      targetPort: webhook
+{{- end }}

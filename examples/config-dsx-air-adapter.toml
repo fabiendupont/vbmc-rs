@@ -1,0 +1,50 @@
+# vbmc-rs-dsx-air-adapter configuration
+#
+# Bridges a vbmc-rs simulate instance to NVIDIA DSX Air simulation nodes:
+# polls Air for real node state and feeds it to the instance's twin ingest,
+# and translates relayed control intents into Air API calls.
+#
+# Build with: cargo build --features dsx-air-adapter
+#
+# The NGC API key is read from the AIR_API_KEY environment variable (never
+# stored in this file). Required Air scopes: air:simulation_read,
+# air:simulation_edit, air:simulation_start_stop.
+#
+# Point the vbmc-rs instance's twin.toml at this adapter:
+#
+#   [twin]
+#   system_id = "tray-01"
+#   control_webhook = "http://127.0.0.1:8090/intents"
+#
+#   [[twin.binding]]
+#   path = "/redfish/v1/Systems/tray-01"
+#   pointer = "/PowerState"
+#   source = "external"
+#   key = "power"
+
+[air]
+api_url = "https://api.dsx-air.nvidia.com/api/v3/"
+api_key_env = "AIR_API_KEY"
+
+[ingest]
+url = "http://127.0.0.1:8000/twin/v1/state"
+
+[webhook]
+bind_address = "127.0.0.1"
+port = 8090
+
+# Push real state at least as often as the twin's freshness_ttl_seconds
+# (default 10s), or the BMC degrades the node to UnavailableOffline.
+poll_interval_seconds = 10
+
+[[node]]
+# Must match [twin] system_id in the vbmc-rs instance's twin.toml.
+system_id = "tray-01"
+simulation = "3314c8cf-c988-49aa-aebb-d455da16292b"
+node = "38e03df0-2ac8-424d-90ee-799e82245330"
+
+# Optional: Redfish Image basename → Air image id, so InsertMedia intents can
+# apply a real CD-ROM assignment while the simulation is INACTIVE. Images
+# without an entry stay simulated locally in vbmc-rs.
+[node.media]
+"ubuntu-22.04.iso" = "01a71131-844c-4ec3-89f3-000deb44fc95"

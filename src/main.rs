@@ -54,9 +54,10 @@ enum Command {
     },
     /// Start a simulated BMC fleet with no config file or hypervisor needed.
     /// Use --dir to serve an existing Redfish mockup directory (index.json tree)
-    /// instead of generating an in-memory fleet.
+    /// or --mockup to serve a redfish-mockup-creator .tar.gz archive, instead
+    /// of generating an in-memory fleet.
     Simulate {
-        /// Number of simulated servers (ignored when --dir is given)
+        /// Number of simulated servers (ignored when --dir or --mockup is given)
         #[arg(short, long, default_value_t = 1)]
         systems: usize,
 
@@ -68,6 +69,13 @@ enum Command {
         /// The directory must contain index.json files mirroring the Redfish path tree.
         #[arg(long)]
         dir: Option<PathBuf>,
+
+        /// Load a Redfish mockup tarball (.tar.gz) instead of generating
+        /// servers: the same index.json tree, compressed. Accepts archives
+        /// from redfish-mockup-creator (libredfish, bmc-mock fixture
+        /// pipelines); a single top-level wrapper directory is stripped.
+        #[arg(long, conflicts_with = "dir")]
+        mockup: Option<PathBuf>,
 
         /// TLS certificate file (PEM). When both --cert and --key are given, HTTPS is used.
         #[arg(long)]
@@ -196,6 +204,7 @@ async fn main() -> anyhow::Result<()> {
             systems,
             port,
             dir,
+            mockup,
             cert,
             key,
         }) => {
@@ -207,9 +216,10 @@ async fn main() -> anyhow::Result<()> {
                 .init();
 
             let tls_enabled = cert.is_some() && key.is_some();
-            let store = Arc::new(match dir {
-                Some(ref d) => MockupStore::load(d)?,
-                None => MockupStore::generate(systems, port, tls_enabled),
+            let store = Arc::new(match (&dir, &mockup) {
+                (Some(d), _) => MockupStore::load(d)?,
+                (_, Some(m)) => MockupStore::load_tar(m)?,
+                (None, None) => MockupStore::generate(systems, port, tls_enabled),
             });
             let config = config::AppConfig::simulate_with_tls(port, cert, key);
             config.server.validate_tls()?;
@@ -245,9 +255,17 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 "http"
             };
-            match &dir {
-                Some(d) => info!("Serving mockup {} at {}://{}", d.display(), scheme, addr),
-                None => info!("Simulating {} server(s) at {}://{}", systems, scheme, addr),
+            match (&dir, &mockup) {
+                (Some(d), _) => info!("Serving mockup {} at {}://{}", d.display(), scheme, addr),
+                (_, Some(m)) => {
+                    info!(
+                        "Serving mockup tarball {} at {}://{}",
+                        m.display(),
+                        scheme,
+                        addr
+                    )
+                }
+                (None, None) => info!("Simulating {} server(s) at {}://{}", systems, scheme, addr),
             }
             info!(
                 "Try: curl -sk {}://{}/redfish/v1/Systems | jq .",

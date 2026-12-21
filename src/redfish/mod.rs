@@ -719,13 +719,21 @@ async fn mockup_fallback(
                 Err(_) => return StatusCode::BAD_REQUEST.into_response(),
             };
             store.patch(&path, &patch);
+            // P4 actuation: settings that map to out-of-band configuration
+            // (BIOS attributes, SecureBoot enablement) are relayed so the twin
+            // can apply them to the real machine when it supports them.
+            if path.ends_with("/Bios/Settings")
+                || (path.starts_with("/redfish/v1/Systems/") && path.ends_with("/SecureBoot"))
+            {
+                mockup_control::relay_intent(store, &path, "PATCH", patch);
+            }
             match store.get(&path) {
                 Some(json) => axum::Json(json).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
             }
         }
         axum::http::Method::POST => {
-            if path.contains("/Actions/ComputerSystem.Reset") {
+            if path.ends_with("/Actions/ComputerSystem.Reset") {
                 let system_path = path.split("/Actions/").next().unwrap_or(&path).to_string();
                 let body = match axum::body::to_bytes(req.into_body(), 1_000_000).await {
                     Ok(b) => b,
@@ -744,28 +752,61 @@ async fn mockup_fallback(
                 // P4 actuation: relay the intent to the twin (if configured) so
                 // the model stays authoritative. The local flip above is instant
                 // client feedback; the webhook call never blocks this response.
-                if let Some(webhook) = store.twin_control_webhook() {
-                    // P5 fleet: stamp this node's configured `system_id` so the
-                    // twin can route the relayed intent back to the right modeled
-                    // node; fall back to the Redfish resource id for a single node.
-                    let system_id = store.twin_system_id().unwrap_or_else(|| {
-                        system_path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or_default()
-                            .to_string()
-                    });
-                    mockup_control::emit_control_intent(
-                        webhook,
-                        crate::twin::ControlIntent {
-                            system_id,
-                            path: system_path,
-                            action: "ComputerSystem.Reset".to_string(),
-                            params: action,
-                        },
-                    );
-                }
+                mockup_control::relay_intent(store, &system_path, "ComputerSystem.Reset", action);
                 StatusCode::OK.into_response()
+            } else if path.ends_with("/Actions/VirtualMedia.InsertMedia") {
+                let media_path = path.replace("/Actions/VirtualMedia.InsertMedia", "");
+                if !store.contains(&media_path) {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                let body = match axum::body::to_bytes(req.into_body(), 1_000_000).await {
+                    Ok(b) => b,
+                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                };
+                let action: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let image = action
+                    .get("Image")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let image_name = image.rsplit('/').next().unwrap_or(image);
+                let inserted = action
+                    .get("Inserted")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                // Optimistic local mutation for instant client feedback; the
+                // twin (via the relayed intent) stays authoritative.
+                store.patch(
+                    &media_path,
+                    &serde_json::json!({
+                        "Inserted": inserted,
+                        "Image": image,
+                        "ImageName": image_name,
+                    }),
+                );
+                mockup_control::relay_intent(
+                    store,
+                    &media_path,
+                    "VirtualMedia.InsertMedia",
+                    action,
+                );
+                StatusCode::NO_CONTENT.into_response()
+            } else if path.ends_with("/Actions/VirtualMedia.EjectMedia") {
+                let media_path = path.replace("/Actions/VirtualMedia.EjectMedia", "");
+                if !store.contains(&media_path) {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                // merge_json removes keys on null, so Image/ImageName disappear.
+                store.patch(
+                    &media_path,
+                    &serde_json::json!({"Inserted": false, "Image": null, "ImageName": null}),
+                );
+                mockup_control::relay_intent(
+                    store,
+                    &media_path,
+                    "VirtualMedia.EjectMedia",
+                    serde_json::json!({}),
+                );
+                StatusCode::NO_CONTENT.into_response()
             } else if path.ends_with("/Actions/Bios.ResetBios") {
                 // Reset pending BIOS settings. A merge patch of `{}` would not clear
                 // existing attributes, so overwrite the Attributes object wholesale.
@@ -845,6 +886,41 @@ async fn mockup_fallback(
                 }
                 let task = complete_task(store, "SPDM Get Signed Measurements");
                 axum::Json(task).into_response()
+            } else if path.contains("/Actions/") {
+                // OEM actions: act only on what the resource advertises.
+                // Vendor drivers (NICo) issue OEM actions the facade does not
+                // model, but fixtures advertise them; a mistyped standard
+                // action is not advertised and stays a 405. Advertised
+                // actions are accept-and-relayed: the twin decides what, if
+                // anything, to do with them, and the local state stands.
+                let (base, action_name) = match path.split_once("/Actions/") {
+                    Some((base, name)) => (base.to_string(), name.to_string()),
+                    None => (path.clone(), String::new()),
+                };
+                let Some(resource) = store.get(&base) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                let advertised = resource
+                    .get("Actions")
+                    .and_then(|a| a.as_object())
+                    .map(|actions| {
+                        actions.iter().any(|(key, value)| {
+                            key.trim_start_matches('#') == action_name
+                                || value.get("target").and_then(|t| t.as_str())
+                                    == Some(path.as_str())
+                        })
+                    })
+                    .unwrap_or(false);
+                if !advertised {
+                    return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                }
+                let body = match axum::body::to_bytes(req.into_body(), 1_000_000).await {
+                    Ok(b) => b,
+                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                };
+                let action: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                mockup_control::relay_intent(store, &base, &action_name, action);
+                StatusCode::NO_CONTENT.into_response()
             } else {
                 StatusCode::METHOD_NOT_ALLOWED.into_response()
             }

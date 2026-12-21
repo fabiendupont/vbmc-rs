@@ -1,0 +1,6 @@
+apiVersion: v2
+name: dsx-air-facade
+description: Redfish BMC facade for NVIDIA DSX Air nodes — vbmc-rs simulate instances plus the DSX Air adapter, for in-simulation OpenShift (SNO) labs
+type: application
+version: 0.1.0
+appVersion: "0.4.0"

@@ -1,0 +1,280 @@
+{{/* One BMC per [[node]]: a vbmc-rs simulate instance whose mockup tree
+      fabricates the hardware identity and whose twin.toml binds PowerState
+      to the adapter's poll and relays control intents to it. */}}
+{{- range .Values.nodes }}
+{{- $fullname := include "dsx-air-facade.fullname" $ }}
+{{- $namespace := $.Values.namespace }}
+{{- $mockupCm := default (printf "%s-bmc-%s" $fullname .systemId) $.Values.bmc.mockupConfigMap }}
+{{- if not $.Values.bmc.mockupConfigMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-bmc-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+{{- /* Flat keys — ConfigMap keys cannot contain slashes; they are mounted
+       into the tree shape via subPath volumeMounts below. */}}
+data:
+  twin.toml: |-
+    [twin]
+    system_id = "{{ .systemId }}"
+    control_webhook = "http://{{ $fullname }}-adapter-{{ .systemId }}.{{ $namespace }}.svc:{{ $.Values.adapter.port }}/intents"
+    freshness_ttl_seconds = {{ mul (int $.Values.adapter.pollIntervalSeconds) 3 }}
+
+    [[twin.binding]]
+    path = "/redfish/v1/Systems/{{ .systemId }}"
+    pointer = "/PowerState"
+    source = "external"
+    key = "power"
+    min = 0.0
+    max = 1.0
+  service-root.json: |-
+    {
+      "@odata.id": "/redfish/v1",
+      "@odata.type": "#ServiceRoot.v1_16_0.ServiceRoot",
+      "Id": "RootService",
+      "Name": "Root Service",
+      "Vendor": {{ .manufacturer | toJson }},
+      "Version": "1.16.0",
+      "Systems": {"@odata.id": "/redfish/v1/Systems"},
+      "Chassis": {"@odata.id": "/redfish/v1/Chassis"},
+      "Managers": {"@odata.id": "/redfish/v1/Managers"}
+    }
+  systems-collection.json: |-
+    {
+      "@odata.id": "/redfish/v1/Systems",
+      "Name": "Computer System Collection",
+      "Members": [{"@odata.id": "/redfish/v1/Systems/{{ .systemId }}"}],
+      "Members@odata.count": 1
+    }
+  system.json: |-
+    {
+      "@odata.id": "/redfish/v1/Systems/{{ .systemId }}",
+      "@odata.type": "#ComputerSystem.v1_20_0.ComputerSystem",
+      "Id": "{{ .systemId }}",
+      "Name": {{ .name | toJson }},
+      "SystemType": "Physical",
+      "Manufacturer": {{ .manufacturer | toJson }},
+      "Model": {{ .model | toJson }},
+      "SerialNumber": {{ .serialNumber | toJson }},
+      "PowerState": "Off",
+      "BiosVersion": {{ .biosVersion | toJson }},
+      "ProcessorSummary": {
+        "Count": 2,
+        "Model": "Grace Blackwell GB200",
+        "LogicalProcessorCount": 4,
+        "Status": {"State": "Enabled", "Health": "OK"}
+      },
+      "MemorySummary": {
+        "TotalSystemMemoryGiB": 784,
+        "Status": {"State": "Enabled", "Health": "OK"}
+      },
+      "TrustedModules": [
+        {"Name": "TPM 2.0", "Status": {"State": "Enabled", "Health": "OK"}}
+      ],
+      "Boot": {
+        "BootSourceOverrideTarget": "None",
+        "BootSourceOverrideEnabled": "Disabled",
+        "BootSourceOverrideMode": "UEFI"
+      },
+      "Status": {"State": "Enabled", "Health": "OK"},
+      "Bios": {"@odata.id": "/redfish/v1/Systems/{{ .systemId }}/Bios/Settings"},
+      "SecureBoot": {"@odata.id": "/redfish/v1/Systems/{{ .systemId }}/SecureBoot"},
+      "Actions": {
+        "#ComputerSystem.Reset": {
+          "target": "/redfish/v1/Systems/{{ .systemId }}/Actions/ComputerSystem.Reset",
+          "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart", "PushPowerButton"]
+        }
+      }
+    }
+  chassis-collection.json: |-
+    {
+      "@odata.id": "/redfish/v1/Chassis",
+      "Name": "Chassis Collection",
+      "Members": [{"@odata.id": "/redfish/v1/Chassis/{{ .systemId }}"}],
+      "Members@odata.count": 1
+    }
+  chassis.json: |-
+    {
+      "@odata.id": "/redfish/v1/Chassis/{{ .systemId }}",
+      "@odata.type": "#Chassis.v1_26_0.Chassis",
+      "Id": "{{ .systemId }}",
+      "Name": {{ .name | toJson }},
+      "ChassisType": "Module",
+      "Manufacturer": {{ .manufacturer | toJson }},
+      "Model": {{ .model | toJson }},
+      "SerialNumber": {{ .serialNumber | toJson }},
+      "PowerState": "Off",
+      "Status": {"State": "Enabled", "Health": "OK"},
+      "Links": {
+        "ComputerSystems": [{"@odata.id": "/redfish/v1/Systems/{{ .systemId }}"}]
+      }
+    }
+  bios-settings.json: |-
+    {
+      "@odata.id": "/redfish/v1/Systems/{{ .systemId }}/Bios/Settings",
+      "Id": "Settings",
+      "Attributes": {}
+    }
+  secureboot.json: |-
+    {
+      "@odata.id": "/redfish/v1/Systems/{{ .systemId }}/SecureBoot",
+      "Id": "SecureBoot",
+      "SecureBootEnable": false
+    }
+  manager.json: |-
+    {
+      "@odata.id": "/redfish/v1/Managers/BMC",
+      "Id": "BMC",
+      "Name": "vbmc-rs",
+      "ManagerType": "BMC",
+      "FirmwareVersion": {{ .biosVersion | toJson }},
+      "PowerState": "On",
+      "Status": {"State": "Enabled", "Health": "OK"},
+      "VirtualMedia": {"@odata.id": "/redfish/v1/Managers/BMC/VirtualMedia"}
+    }
+  managers-collection.json: |-
+    {
+      "@odata.id": "/redfish/v1/Managers",
+      "Name": "Manager Collection",
+      "Members": [{"@odata.id": "/redfish/v1/Managers/BMC"}],
+      "Members@odata.count": 1
+    }
+  virtualmedia-collection.json: |-
+    {
+      "@odata.id": "/redfish/v1/Managers/BMC/VirtualMedia",
+      "Name": "Virtual Media Collection",
+      "Members": [{"@odata.id": "/redfish/v1/Managers/BMC/VirtualMedia/Cd"}],
+      "Members@odata.count": 1
+    }
+  virtualmedia-cd.json: |-
+    {
+      "@odata.id": "/redfish/v1/Managers/BMC/VirtualMedia/Cd",
+      "Id": "Cd",
+      "Name": "Virtual CD",
+      "MediaTypes": ["CD", "DVD"],
+      "Inserted": false
+    }
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-bmc-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dsx-air-facade
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      facade.vbmc-rs.org/component: bmc-{{ .systemId }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dsx-air-facade
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        facade.vbmc-rs.org/component: bmc-{{ .systemId }}
+    spec:
+      containers:
+        - name: vbmc-rs
+          image: {{ include "dsx-air-facade.bmcImage" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["simulate", "--dir", "/mockup", "--port", "{{ $.Values.bmc.port }}"]
+          ports:
+            - name: redfish
+              containerPort: {{ $.Values.bmc.port }}
+          readinessProbe:
+            httpGet:
+              path: /redfish/v1
+              port: redfish
+          livenessProbe:
+            httpGet:
+              path: /redfish/v1
+              port: redfish
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          resources:
+            {{- toYaml $.Values.bmc.resources | nindent 12 }}
+          volumeMounts:
+            - name: mockup
+              mountPath: /mockup/twin.toml
+              subPath: twin.toml
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/index.json
+              subPath: service-root.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Systems/index.json
+              subPath: systems-collection.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Systems/{{ .systemId }}/index.json
+              subPath: system.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Chassis/index.json
+              subPath: chassis-collection.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Chassis/{{ .systemId }}/index.json
+              subPath: chassis.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Systems/{{ .systemId }}/Bios/Settings/index.json
+              subPath: bios-settings.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Systems/{{ .systemId }}/SecureBoot/index.json
+              subPath: secureboot.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Managers/index.json
+              subPath: managers-collection.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Managers/BMC/index.json
+              subPath: manager.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Managers/BMC/VirtualMedia/index.json
+              subPath: virtualmedia-collection.json
+              readOnly: true
+            - name: mockup
+              mountPath: /mockup/redfish/v1/Managers/BMC/VirtualMedia/Cd/index.json
+              subPath: virtualmedia-cd.json
+              readOnly: true
+      volumes:
+        - name: mockup
+          configMap:
+            name: {{ $mockupCm }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-bmc-{{ .systemId }}
+  labels:
+    {{- include "dsx-air-facade.labels" $ | nindent 4 }}
+    facade.vbmc-rs.org/system-id: {{ .systemId }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: dsx-air-facade
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    facade.vbmc-rs.org/component: bmc-{{ .systemId }}
+  ports:
+    - name: redfish
+      port: {{ $.Values.bmc.port }}
+      targetPort: redfish
+{{- end }}

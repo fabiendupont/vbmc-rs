@@ -47,6 +47,11 @@ name = "vbmc-rs-scenario"
 path = "src/scenario_harness/main.rs"
 required-features = ["scenario-harness"]
 
+[[bin]]
+name = "vbmc-rs-dsx-air-adapter"
+path = "src/dsx_air_adapter/main.rs"
+required-features = ["dsx-air-adapter"]
+
 [features]
 default = ["cloud-hypervisor"]
 cloud-hypervisor = []
@@ -55,6 +60,11 @@ pldm-gen = []
 # client that replays scenario files against a live BMC. Off by default — never
 # part of the served product (preserves the twin-facade boundary).
 scenario-harness = []
+# DSX Air adapter (twin-facade actuation, see docs/dsx-air-facade.md): bridges
+# vbmc-rs simulate instances to NVIDIA DSX Air simulation nodes — polls Air for
+# real node state and translates relayed control intents into Air API calls.
+# Off by default — never part of the served product.
+dsx-air-adapter = []
 qemu = []
 libvirt = ["dep:quick-xml", "dep:virt"]
 kubevirt = ["dep:kube", "dep:k8s-openapi", "dep:schemars", "dep:http"]
@@ -91,6 +101,8 @@ reqwest = { version = "0.12", features = ["stream", "rustls-tls", "json"], defau
 rustls = "0.23"
 rustls-pemfile = "2"
 dashmap = "6"
+flate2 = "1"
+tar = "0.4"
 metrics = "0.24"
 metrics-exporter-prometheus = "0.18"
 tokio-util = { version = "0.7", features = ["io"] }

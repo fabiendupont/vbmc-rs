@@ -1,0 +1,28 @@
+# vbmc-rs-dsx-air-adapter — the DSX Air twin (docs/dsx-air-facade.md).
+#
+# Scratch single-binary image: the adapter has no state on disk (its config is
+# mounted) and reqwest's rustls-tls bundles the webpki CA roots, so no runtime
+# files are needed. Serves the control-intent webhook on 8090.
+
+ARG FEATURES="dsx-air-adapter"
+
+FROM registry.fedoraproject.org/fedora:latest AS builder
+
+RUN dnf install -y gcc musl-gcc musl-libc-static && dnf clean all
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN rustup target add x86_64-unknown-linux-musl
+
+WORKDIR /build
+COPY . .
+
+ARG FEATURES
+RUN cargo build --release --target x86_64-unknown-linux-musl --features "${FEATURES}"
+
+FROM scratch
+
+COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/vbmc-rs-dsx-air-adapter /vbmc-rs-dsx-air-adapter
+
+EXPOSE 8090
+ENTRYPOINT ["/vbmc-rs-dsx-air-adapter"]
+CMD ["-c", "/etc/vbmc-rs-dsx-air-adapter/adapter.toml"]

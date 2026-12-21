@@ -354,7 +354,7 @@ pub struct ScenarioState {
 /// A control action a Redfish client issued against a resource, relayed to the
 /// external twin so it can apply the effect to its model (P4 actuation). The
 /// twin reflects the authoritative result back through the next ingest.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlIntent {
     /// The modeled node the action targets (last segment of `path`).
     pub system_id: String,

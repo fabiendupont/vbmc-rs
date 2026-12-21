@@ -18,19 +18,19 @@ jobs:
       matrix:
         include:
           - variant: default
-            features: cloud-hypervisor,qemu
+            features: cloud-hypervisor,qemu,dsx-air-adapter
             target: x86_64-unknown-linux-gnu
             suffix: ""
           - variant: default
-            features: cloud-hypervisor,qemu
+            features: cloud-hypervisor,qemu,dsx-air-adapter
             target: aarch64-unknown-linux-gnu
             suffix: ""
           - variant: kubevirt
-            features: cloud-hypervisor,qemu,kubevirt,aggregator
+            features: cloud-hypervisor,qemu,kubevirt,aggregator,dsx-air-adapter
             target: x86_64-unknown-linux-gnu
             suffix: "-kubevirt"
           - variant: kubevirt
-            features: cloud-hypervisor,qemu,kubevirt,aggregator
+            features: cloud-hypervisor,qemu,kubevirt,aggregator,dsx-air-adapter
             target: aarch64-unknown-linux-gnu
             suffix: "-kubevirt"
 
@@ -64,6 +64,9 @@ jobs:
           cp target/${{ matrix.target }}/release/vbmc-rs dist/vbmc-rs
           if [ -f target/${{ matrix.target }}/release/vbmc-rs-aggregator ]; then
             cp target/${{ matrix.target }}/release/vbmc-rs-aggregator dist/vbmc-rs-aggregator
+          fi
+          if [ -f target/${{ matrix.target }}/release/vbmc-rs-dsx-air-adapter ]; then
+            cp target/${{ matrix.target }}/release/vbmc-rs-dsx-air-adapter dist/vbmc-rs-dsx-air-adapter
           fi
           cd dist
           tar czf ../vbmc-rs${{ matrix.suffix }}-${{ matrix.target }}.tar.gz *

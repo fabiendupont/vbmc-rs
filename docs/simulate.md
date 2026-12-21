@@ -5,8 +5,9 @@ hypervisor**. It has two shapes:
 
 - **Generated fleet** — spin up N in-memory servers with one flag, for fleet
   management development, monitoring dashboards, and load testing.
-- **Mockup directory** — serve an existing DMTF Redfish mockup tree (`--dir`),
-  optionally driven by a live digital twin.
+- **Mockup data** — serve an existing DMTF Redfish mockup: a directory
+  (`--dir`) or a `.tar.gz` archive (`--mockup`), optionally driven by a live
+  digital twin.
 
 Simulate is the mockup backend wired to a zero-config entry point. For the
 config-file route and the mockup directory format, see [Mockup Mode](mockup.md).
@@ -21,6 +22,9 @@ curl -s http://127.0.0.1:8000/redfish/v1/Systems | jq .
 # Serve an existing mockup directory
 vbmc-rs simulate --dir ./my-bmc-mockup --port 8443
 
+# Serve a mockup tarball directly (redfish-mockup-creator output)
+vbmc-rs simulate --mockup ./nvidia-gb200.tar.gz --port 8443
+
 # A power action actually changes state
 curl -X POST http://127.0.0.1:8000/redfish/v1/Systems/node-01/Actions/ComputerSystem.Reset \
   -H 'Content-Type: application/json' -d '{"ResetType": "ForceOff"}'
@@ -30,9 +34,10 @@ curl -X POST http://127.0.0.1:8000/redfish/v1/Systems/node-01/Actions/ComputerSy
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--systems, -s <N>` | `1` | Number of generated servers. Ignored when `--dir` is given. |
+| `--systems, -s <N>` | `1` | Number of generated servers. Ignored when `--dir` or `--mockup` is given. |
 | `--port, -p <PORT>` | `8000` | Listen port (binds `127.0.0.1`). |
 | `--dir <DIR>` | — | Serve a Redfish mockup directory (`index.json` tree) instead of generating a fleet. |
+| `--mockup <FILE>` | — | Serve a Redfish mockup `.tar.gz` instead of generating a fleet. Same tree format, no extraction step; a single top-level wrapper directory (as archive downloads carry) is stripped automatically. |
 | `--cert <PEM>` | — | TLS certificate. |
 | `--key <PEM>` | — | TLS private key. |
 
@@ -55,6 +60,16 @@ stateful power/`PATCH` mutations as the mockup backend. See
 [Mockup Mode](mockup.md) for the directory format and how to create one from a
 real BMC. This is what lets simulate stand in for a specific target (a GB200 NVL
 tree, a BlueField DPU BMC, a scraped Dell/HPE BMC).
+
+## Mockup tarball
+
+`--mockup <FILE>` loads the same tree compressed as `.tar.gz`, so
+redfish-mockup-creator output is served without an extraction step — the
+libredfish mockup collection and bmc-mock fixture dumps (crawl a bmc-mock
+`HardwareType` into a mockup archive) work as-is. A single uniform top-level
+wrapper directory (as GitHub-style archive downloads carry) is stripped
+automatically; a `twin.toml` sidecar inside the archive is honored exactly
+like one in a directory.
 
 ## Driving a digital twin
 

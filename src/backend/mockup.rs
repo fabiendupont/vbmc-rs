@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -726,11 +727,7 @@ impl MockupStore {
     }
 
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
-        let mut store = Self {
-            resources: DashMap::new(),
-            next_task_id: AtomicU64::new(1),
-            twin: TwinConfig::empty(),
-        };
+        let mut store = Self::empty();
         let dir_str = dir
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("mockup directory path is not valid UTF-8"))?;
@@ -742,11 +739,7 @@ impl MockupStore {
                 .unwrap_or(&entry)
                 .trim_start_matches('/');
 
-            let path = if let Some(stripped) = rel.strip_suffix("/index.json") {
-                format!("/{stripped}")
-            } else if rel == "index.json" {
-                "/".to_string()
-            } else {
+            let Some(path) = mockup_resource_path(rel) else {
                 continue;
             };
 
@@ -756,10 +749,96 @@ impl MockupStore {
             count += 1;
         }
 
-        // A loaded mockup may already contain TaskService tasks. Start the
-        // counter past the highest existing id so freshly minted tasks never
-        // overwrite loaded ones.
-        let max_task_id = store
+        // Optional digital-twin sidecar: absent by default, in which case
+        // `get()` stays byte-identical to the fixture.
+        let twin_path = dir.join(TWIN_SIDECAR);
+        let twin_text = if twin_path.is_file() {
+            Some(std::fs::read_to_string(&twin_path)?)
+        } else {
+            None
+        };
+        store = store.finish_load(twin_text, &twin_path.display().to_string())?;
+
+        info!(directory = %dir.display(), resources = count, "Loaded mockup data");
+        Ok(store)
+    }
+
+    /// Load a DMTF mockup **tarball** (`.tar.gz`) instead of a directory: the
+    /// same `index.json` tree, compressed. Accepts archives from
+    /// redfish-mockup-creator — and therefore the libredfish and bmc-mock
+    /// fixture pipelines — directly, including the single top-level wrapper
+    /// directory those archives often carry.
+    pub fn load_tar(path: &Path) -> anyhow::Result<Self> {
+        let file = std::fs::File::open(path)
+            .map_err(|e| anyhow::anyhow!("open mockup tarball {}: {e}", path.display()))?;
+        let gz = flate2::read::GzDecoder::new(std::io::BufReader::new(file));
+        let mut archive = tar::Archive::new(gz);
+
+        let mut files: Vec<(String, String)> = Vec::new();
+        for entry in archive
+            .entries()
+            .map_err(|e| anyhow::anyhow!("read tar entries from {}: {e}", path.display()))?
+        {
+            let mut entry = entry
+                .map_err(|e| anyhow::anyhow!("read tar entry from {}: {e}", path.display()))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let entry_path = entry
+                .path()
+                .map_err(|e| anyhow::anyhow!("tar entry path in {}: {e}", path.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mut content = String::new();
+            entry
+                .read_to_string(&mut content)
+                .map_err(|e| anyhow::anyhow!("read {}: {e}", entry_path))?;
+            files.push((entry_path, content));
+        }
+
+        let wrapper = uniform_wrapper(&files);
+        let mut store = Self::empty();
+        let mut count = 0;
+        let mut twin_text = None;
+        for (raw_path, content) in files {
+            let rel = raw_path.strip_prefix("./").unwrap_or(&raw_path);
+            let rel = wrapper
+                .as_deref()
+                .and_then(|w| rel.strip_prefix(w))
+                .unwrap_or(rel);
+            if rel == TWIN_SIDECAR {
+                twin_text = Some(content);
+                continue;
+            }
+            let Some(path) = mockup_resource_path(rel) else {
+                continue;
+            };
+            let json: serde_json::Value =
+                serde_json::from_str(&content).map_err(|e| anyhow::anyhow!("parse {rel}: {e}"))?;
+            store.resources.insert(path, json);
+            count += 1;
+        }
+
+        store = store.finish_load(twin_text, &path.display().to_string())?;
+
+        info!(tarball = %path.display(), resources = count, "Loaded mockup tarball");
+        Ok(store)
+    }
+
+    fn empty() -> Self {
+        Self {
+            resources: DashMap::new(),
+            next_task_id: AtomicU64::new(1),
+            twin: TwinConfig::empty(),
+        }
+    }
+
+    /// Shared tail of [`Self::load`] and [`Self::load_tar`]: start the task-id
+    /// counter past the highest existing id so freshly minted tasks never
+    /// overwrite loaded ones, then bind the optional twin sidecar over the
+    /// loaded base resources.
+    fn finish_load(mut self, twin_text: Option<String>, twin_source: &str) -> anyhow::Result<Self> {
+        let max_task_id = self
             .resources
             .iter()
             .filter_map(|e| {
@@ -769,27 +848,19 @@ impl MockupStore {
             })
             .max();
         if let Some(max) = max_task_id {
-            store.next_task_id.store(max + 1, Ordering::Relaxed);
+            self.next_task_id.store(max + 1, Ordering::Relaxed);
         }
 
-        // Optional digital-twin sidecar: binds dynamic fields (formulas now,
-        // external feed later) over the loaded base resources. Absent by
-        // default, in which case `get()` stays byte-identical to the fixture.
-        let twin_path = dir.join(TWIN_SIDECAR);
-        if twin_path.is_file() {
-            let text = std::fs::read_to_string(&twin_path)?;
-            store.twin = TwinConfig::from_toml(&text)?;
+        if let Some(text) = twin_text {
+            self.twin = TwinConfig::from_toml(&text)?;
             // Bake any scenario `level` targets against the loaded sensors'
             // static Thresholds, so scenario evaluation stays pure of the base.
-            let resources = &store.resources;
-            store
-                .twin
+            let resources = &self.resources;
+            self.twin
                 .bind_scenarios(|path| resources.get(path).map(|v| v.clone()))?;
-            info!(sidecar = %twin_path.display(), "Loaded twin bindings");
+            info!(sidecar = twin_source, "Loaded twin bindings");
         }
-
-        info!(directory = %dir.display(), resources = count, "Loaded mockup data");
-        Ok(store)
+        Ok(self)
     }
 
     /// Empty store for unit tests. Production code builds a store via `generate`
@@ -955,6 +1026,38 @@ impl MockupStore {
         {
             obj.insert("PowerState".to_string(), serde_json::json!(state));
         }
+    }
+}
+
+/// Map a mockup file's path (relative to the mockup root) to the Redfish
+/// resource path it defines, or `None` for files that are not resources
+/// (READMEs, sidecars, …).
+fn mockup_resource_path(rel: &str) -> Option<String> {
+    if let Some(stripped) = rel.strip_suffix("/index.json") {
+        Some(format!("/{stripped}"))
+    } else if rel == "index.json" {
+        Some("/".to_string())
+    } else {
+        None
+    }
+}
+
+/// The single top-level wrapper directory shared by every resource file in an
+/// archive (as GitHub-style tarballs carry), if any. `redfish` itself is never
+/// treated as a wrapper — a mockup rooted directly at `redfish/` stays intact.
+fn uniform_wrapper(files: &[(String, String)]) -> Option<String> {
+    let firsts: Vec<&str> = files
+        .iter()
+        .filter(|(p, _)| p.ends_with("/index.json") || p == "index.json")
+        .filter_map(|(p, _)| p.split('/').next())
+        .collect();
+    let first = *firsts.first()?;
+    if firsts.iter().any(|f| *f != first) {
+        return None;
+    }
+    match first {
+        "redfish" | "index.json" => None,
+        seg => Some(format!("{seg}/")),
     }
 }
 
@@ -1303,6 +1406,111 @@ mod tests {
         assert!(store.get("/redfish/v1/Systems").is_some());
         assert!(store.get("/redfish/v1/Systems/Server1").is_some());
         assert!(store.get("/nonexistent").is_none());
+    }
+
+    fn write_tar_gz(path: &std::path::Path, files: &[(&str, &str)]) {
+        let file = std::fs::File::create(path).unwrap();
+        let gz = flate2::write::GzEncoder::new(
+            std::io::BufWriter::new(file),
+            flate2::Compression::default(),
+        );
+        let mut builder = tar::Builder::new(gz);
+        for (name, body) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, body.as_bytes())
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn load_tar_serves_the_same_tree_as_load() {
+        let dir = create_mockup_dir();
+        let from_dir = MockupStore::load(dir.path()).unwrap();
+
+        // Tar the very files the directory loader read, so the served trees
+        // are comparable byte-for-byte.
+        let rels = [
+            "redfish/v1/index.json",
+            "redfish/v1/Systems/index.json",
+            "redfish/v1/Systems/Server1/index.json",
+        ];
+        let bodies: Vec<String> = rels
+            .iter()
+            .map(|rel| std::fs::read_to_string(dir.path().join(rel)).unwrap())
+            .collect();
+        let files: Vec<(&str, &str)> = rels
+            .iter()
+            .zip(&bodies)
+            .map(|(rel, body)| (*rel, body.as_str()))
+            .collect();
+        let tar_path = dir.path().join("mockup.tar.gz");
+        write_tar_gz(&tar_path, &files);
+        let from_tar = MockupStore::load_tar(&tar_path).unwrap();
+
+        for path in [
+            "/redfish/v1",
+            "/redfish/v1/Systems",
+            "/redfish/v1/Systems/Server1",
+        ] {
+            assert_eq!(from_dir.get(path), from_tar.get(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn load_tar_strips_a_uniform_wrapper_and_loads_the_twin_sidecar() {
+        let tar_dir = tempfile::TempDir::new().unwrap();
+        let tar_path = tar_dir.path().join("fixture.tar.gz");
+        write_tar_gz(
+            &tar_path,
+            &[
+                (
+                    "NVIDIA-GB200-NVL/redfish/v1/index.json",
+                    r#"{"@odata.id": "/redfish/v1", "Vendor": "WIWYNN"}"#,
+                ),
+                (
+                    "NVIDIA-GB200-NVL/twin.toml",
+                    "[twin]\ncontrol_webhook = \"http://127.0.0.1:8090/intents\"\n",
+                ),
+                ("NVIDIA-GB200-NVL/README.md", "fixture notes"),
+            ],
+        );
+
+        let store = MockupStore::load_tar(&tar_path).unwrap();
+        let root = store.get("/redfish/v1").expect("wrapper stripped");
+        assert_eq!(root["Vendor"], serde_json::json!("WIWYNN"));
+        assert_eq!(
+            store.twin_control_webhook(),
+            Some("http://127.0.0.1:8090/intents".to_string())
+        );
+        assert!(
+            store.get("/NVIDIA-GB200-NVL/redfish/v1").is_none(),
+            "the wrapper must not leak into resource paths"
+        );
+    }
+
+    #[test]
+    fn load_tar_floors_task_ids_past_loaded_ones() {
+        let tar_dir = tempfile::TempDir::new().unwrap();
+        let tar_path = tar_dir.path().join("tasks.tar.gz");
+        write_tar_gz(
+            &tar_path,
+            &[
+                ("redfish/v1/index.json", r#"{"@odata.id": "/redfish/v1"}"#),
+                (
+                    "redfish/v1/TaskService/Tasks/7/index.json",
+                    r#"{"@odata.id": "/redfish/v1/TaskService/Tasks/7", "Id": "7"}"#,
+                ),
+            ],
+        );
+
+        let store = MockupStore::load_tar(&tar_path).unwrap();
+        assert_eq!(store.next_task_id(), 8);
     }
 
     #[test]

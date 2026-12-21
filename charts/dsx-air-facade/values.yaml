@@ -1,0 +1,74 @@
+# Target namespace; created by the chart.
+namespace: vbmc-dsx-air
+
+image:
+  registry: ghcr.io/fabiendupont
+  pullPolicy: IfNotPresent
+
+bmc:
+  image:
+    repository: vbmc-rs
+    tag: latest
+  port: 8000
+  # Optional: mount a fixture-derived mockup ConfigMap instead of the generated
+  # bootstrap tree. Preferred source: crawl a bmc-mock instance of the chosen
+  # HardwareType (crates/bmc-mock/src/hw/) into a DMTF mockup directory, add a
+  # twin.toml sidecar (system_id, control_webhook pointing at this release's
+  # adapter Service, the PowerState binding), and set this to its name. The
+  # ConfigMap must provide the same keys as the generated tree.
+  mockupConfigMap: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+
+adapter:
+  image:
+    repository: vbmc-rs-dsx-air-adapter
+    tag: latest
+  port: 8090
+  airApiUrl: "https://api.dsx-air.nvidia.com/api/v3/"
+  # Must stay below the twin freshness TTL rendered into twin.toml
+  # (poll_interval_seconds * 3), or the BMC degrades to UnavailableOffline.
+  pollIntervalSeconds: 10
+  # The NGC API key is supplied out-of-band, never in values.yaml:
+  #   kubectl -n vbmc-dsx-air create secret generic air-api-key \
+  #     --from-literal=AIR_API_KEY=nvapi-...
+  # Required Air scopes: air:simulation_read, air:simulation_edit.
+  apiKeySecret:
+    name: air-api-key
+    key: AIR_API_KEY
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+# One entry per Air node fronted by a BMC. systemId must be a lowercase DNS
+# label (it appears in resource names) and must match the Air node mirrored
+# by the facade. One vbmc-rs instance + one adapter instance are created per
+# entry; NICo points its site config at the <release>-bmc-<systemId> Services.
+nodes:
+  - systemId: tray-01
+    simulation: "3314c8cf-c988-49aa-aebb-d455da16292b"
+    node: "38e03df0-2ac8-424d-90ee-799e82245330"
+    # Identity MUST match a bmc-mock hardware-profile fixture
+    # (crates/bmc-mock/src/hw/) so NICo's driver matcher
+    # (crates/bmc-drivers/src/rules.rs) routes the host to the vendor driver
+    # already proven against that fixture. Default: Wiwynn GB200 NVL
+    # (HardwareType::WiwynnGB200Nvl — system Manufacturer "WIWYNN", Model
+    # "GB200 NVL"; matched by the nvidia-gbx00-wiwynn and nvidia-gb200 rules).
+    name: "GB200 NVL Compute Tray 01"
+    manufacturer: WIWYNN
+    model: GB200 NVL
+    serialNumber: NVL72-TRAY-01
+    biosVersion: "1.8.0"
+    # Optional: Redfish Image basename -> Air image id, so InsertMedia intents
+    # apply a real CD-ROM assignment while the simulation is INACTIVE.
+    # Images without an entry stay simulated in vbmc-rs.
+    media: {}
